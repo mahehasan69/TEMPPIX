@@ -20,7 +20,7 @@ input{display:none}.hint{display:flex;justify-content:space-between;gap:12px;fle
 .status{display:none;margin-top:18px;padding:15px;border-radius:14px;background:#0a1220;border:1px solid #293a51}.status.show{display:block}.bar{height:5px;background:#27354a;border-radius:9px;overflow:hidden;margin-top:10px}.bar i{display:block;height:100%;width:0;background:#73e3cf;transition:width .2s}
 .result{display:none;margin-top:18px;padding:16px;border-radius:14px;background:#0d211f;border:1px solid #28574e}.result.show{display:block}.result label{display:block;font-size:12px;color:#9cbcaf;margin-bottom:9px}
 .linkrow{display:flex;gap:8px}.linkrow input{display:block;min-width:0;flex:1;background:#091512;border:1px solid #34564d;border-radius:10px;padding:12px;color:#b8f6e8;font-size:13px}
-.linkrow button{border:0;border-radius:10px;padding:0 15px;background:#a2f0dd;color:#0b211c;font-weight:800;cursor:pointer}.expire{font-size:12px;color:#a1c7ba;margin-top:10px}.error{color:#ff9caa}.foot{text-align:center;color:#63718a;font-size:12px;margin:20px 0}
+.linkrow button{border:0;border-radius:10px;padding:0 15px;background:#a2f0dd;color:#0b211c;font-weight:800;cursor:pointer}.download{display:flex;align-items:center;justify-content:center;margin-top:12px;padding:13px 16px;border:1px solid #456b62;border-radius:11px;color:#b8f6e8;text-decoration:none;font-weight:750;font-size:14px;background:#102522}.download:active{transform:translateY(1px)}.expire{font-size:12px;color:#a1c7ba;margin-top:10px}.error{color:#ff9caa}.foot{text-align:center;color:#63718a;font-size:12px;margin:20px 0}
 @media(max-width:520px){body{padding:18px}.panel{padding:15px}.drop{min-height:205px}.linkrow{flex-direction:column}.linkrow button{padding:12px}}
 </style></head>
 <body><main>
@@ -32,11 +32,11 @@ input{display:none}.hint{display:flex;justify-content:space-between;gap:12px;fle
 <input id="file" type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif">
 <div class="hint"><span>JPG · PNG · WEBP · GIF · AVIF</span><span>Maximum file size: 20 MB</span></div>
 <div class="status" id="status"><div id="statusText">Uploading…</div><div class="bar"><i id="bar"></i></div></div>
-<div class="result" id="result"><label>Your temporary image link</label><div class="linkrow"><input id="url" readonly><button id="copy">Copy link</button></div><div class="expire">This link expires 30 minutes after upload.</div></div>
+<div class="result" id="result"><label>Your temporary image link</label><div class="linkrow"><input id="url" readonly><button id="copy">Copy link</button></div><a class="download" id="download" href="#" download>↓ Download original image</a><div class="expire">Download the original file, then attach it directly in ChatGPT. The temporary link expires 30 minutes after upload.</div></div>
 </section><p class="foot">TEMPPIX · Temporary links, automatically cleaned up.</p>
 </main>
 <script>
-const file=document.getElementById('file'),drop=document.getElementById('drop'),choose=document.getElementById('choose'),statusBox=document.getElementById('status'),statusText=document.getElementById('statusText'),bar=document.getElementById('bar'),result=document.getElementById('result'),url=document.getElementById('url');
+const file=document.getElementById('file'),drop=document.getElementById('drop'),choose=document.getElementById('choose'),statusBox=document.getElementById('status'),statusText=document.getElementById('statusText'),bar=document.getElementById('bar'),result=document.getElementById('result'),url=document.getElementById('url'),download=document.getElementById('download');
 choose.addEventListener('click',e=>{e.preventDefault();file.click()});file.addEventListener('change',()=>{if(file.files[0])upload(file.files[0])});
 ['dragenter','dragover'].forEach(n=>drop.addEventListener(n,e=>{e.preventDefault();drop.classList.add('drag')}));
 ['dragleave','drop'].forEach(n=>drop.addEventListener(n,e=>{e.preventDefault();drop.classList.remove('drag')}));
@@ -45,7 +45,7 @@ function upload(f){result.classList.remove('show');statusBox.classList.add('show
 if(f.size>20*1024*1024){statusText.textContent='File exceeds the 20 MB limit.';statusText.className='error';return}
 const data=new FormData();data.append('file',f);const xhr=new XMLHttpRequest();xhr.open('POST','/api/upload');
 xhr.upload.onprogress=e=>{if(e.lengthComputable)bar.style.width=Math.round(e.loaded/e.total*100)+'%'};
-xhr.onload=()=>{let d={};try{d=JSON.parse(xhr.responseText)}catch{}if(xhr.status>=200&&xhr.status<300&&d.url){bar.style.width='100%';statusText.textContent='Upload complete';statusText.className='';url.value=d.url;result.classList.add('show')}else{statusText.textContent=d.error||'Upload failed. Please try again.';statusText.className='error'}};
+xhr.onload=()=>{let d={};try{d=JSON.parse(xhr.responseText)}catch{}if(xhr.status>=200&&xhr.status<300&&d.url){bar.style.width='100%';statusText.textContent='Upload complete';statusText.className='';url.value=d.url;download.href=d.downloadUrl||('/download/'+d.id);result.classList.add('show')}else{statusText.textContent=d.error||'Upload failed. Please try again.';statusText.className='error'}};
 xhr.onerror=()=>{statusText.textContent='Network error. Please try again.';statusText.className='error'};xhr.send(data)}
 document.getElementById('copy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(url.value);document.getElementById('copy').textContent='Copied!'}catch{url.select();document.execCommand('copy');document.getElementById('copy').textContent='Copied!'}});
 </script></body></html>`;
@@ -93,6 +93,30 @@ export default {
         customMetadata: { expiresAt: String(expiresAt) }
       });
       return json({ id, url: url.origin + "/i/" + id, expiresAt, expiresInSeconds: 1800 });
+    }
+
+    // Download endpoint: sends the untouched original image as a browser attachment.
+    if (request.method === "GET" && url.pathname.startsWith("/download/")) {
+      const id = url.pathname.slice("/download/".length);
+      if (!/^[a-f0-9]{32}$/.test(id)) return new Response("Not found", { status: 404 });
+      const object = await env.IMAGES.get(id);
+      if (!object) return new Response("This image has expired or does not exist.", { status: 404 });
+      const expiresAt = Number(object.customMetadata?.expiresAt || 0);
+      if (!expiresAt || Date.now() >= expiresAt) {
+        await env.IMAGES.delete(id);
+        return new Response("This image has expired.", { status: 410 });
+      }
+      const mime = object.httpMetadata?.contentType || "application/octet-stream";
+      const extension = ({ "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif", "image/avif": "avif" })[mime] || "img";
+      const headers = new Headers({
+        "content-type": mime,
+        "content-disposition": "attachment; filename=\"temppix-" + id + "." + extension + "\"",
+        "cache-control": "no-store, max-age=0",
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer"
+      });
+      if (object.size !== undefined) headers.set("content-length", String(object.size));
+      return new Response(object.body, { status: 200, headers });
     }
 
     // Vision bridge: returns a cached, text-readable description and OCR for an uploaded image.
