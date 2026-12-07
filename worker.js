@@ -95,6 +95,75 @@ export default {
       return json({ id, url: url.origin + "/i/" + id, expiresAt, expiresInSeconds: 1800 });
     }
 
+    // Vision bridge: returns a cached, text-readable description and OCR for an uploaded image.
+    // This is a fallback for clients that cannot directly ingest image bytes from a URL.
+    if (request.method === "GET" && url.pathname.startsWith("/describe/")) {
+      const id = url.pathname.slice("/describe/".length);
+      if (!/^[a-f0-9]{32}$/.test(id)) return json({ error: "Not found" }, 404);
+
+      const cached = await env.IMAGES.get("analysis-" + id);
+      if (cached) {
+        const cacheExpiry = Number(cached.customMetadata?.expiresAt || 0);
+        if (cacheExpiry && Date.now() < cacheExpiry) {
+          return new Response(cached.body, { headers: {
+            "content-type": "application/json; charset=utf-8",
+            "cache-control": "no-store",
+            "access-control-allow-origin": "*",
+            "x-content-type-options": "nosniff"
+          }});
+        }
+        await env.IMAGES.delete("analysis-" + id);
+      }
+
+      const object = await env.IMAGES.get(id);
+      if (!object) return json({ error: "This image has expired or does not exist." }, 404);
+      const expiresAt = Number(object.customMetadata?.expiresAt || 0);
+      if (!expiresAt || Date.now() >= expiresAt) {
+        await env.IMAGES.delete(id);
+        return json({ error: "This image has expired." }, 410);
+      }
+      if (object.size > 10 * 1024 * 1024) {
+        return json({ error: "This image is larger than the 10 MB vision-analysis limit. Upload a smaller copy for analysis." }, 413);
+      }
+
+      try {
+        const bytes = new Uint8Array(await object.arrayBuffer());
+        let binary = "";
+        for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+          binary += String.fromCharCode(...bytes.subarray(offset, Math.min(offset + 0x8000, bytes.length)));
+        }
+        const imageDataUrl = "data:" + (object.httpMetadata?.contentType || "image/jpeg") + ";base64," + btoa(binary);
+        const vision = await env.AI.run("@cf/google/gemma-4-26b-a4b-it", {
+          messages: [{
+            role: "user",
+            content: [
+              { type: "text", text: "Inspect this image carefully. Describe the visible scene, objects, people or interface elements without guessing identities. Transcribe all clearly readable text exactly, preserve numbers and labels, and mention anything uncertain. Reply in clear plain text with sections VISUAL DESCRIPTION and READABLE TEXT. If no text is visible, say None." },
+              { type: "image_url", image_url: { url: imageDataUrl } }
+            ]
+          }],
+          max_completion_tokens: 700,
+          temperature: 0.1
+        });
+        const description = vision?.response ?? vision?.choices?.[0]?.message?.content ?? vision?.description ?? vision;
+        const payload = {
+          id,
+          model: "@cf/google/gemma-4-26b-a4b-it",
+          description,
+          expiresAt,
+          note: "AI-generated image interpretation; verify important details against the original."
+        };
+        const body = JSON.stringify(payload);
+        await env.IMAGES.put("analysis-" + id, body, {
+          httpMetadata: { contentType: "application/json; charset=utf-8", cacheControl: "no-store" },
+          customMetadata: { expiresAt: String(expiresAt) }
+        });
+        return json(payload);
+      } catch (error) {
+        console.error("TEMPPIX vision analysis failed", error);
+        return json({ error: "Image analysis failed. Check Workers AI availability and usage limits." }, 502);
+      }
+    }
+
     // Direct image delivery: /i/{id} and /raw/{id} both return the original image bytes.
     // CORS and HEAD support improve compatibility with external previewers and fetch clients.
     const imagePrefix = url.pathname.startsWith("/i/") ? "/i/" : url.pathname.startsWith("/raw/") ? "/raw/" : null;
