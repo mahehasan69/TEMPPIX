@@ -1,0 +1,138 @@
+const MAX_BYTES = 20 * 1024 * 1024;
+const TTL_MS = 30 * 60 * 1000;
+const ALLOWED_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"]);
+
+const HTML = String.raw`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#090d18"><title>TEMPPIX — temporary image links</title>
+<style>
+:root{color-scheme:dark;font-family:Inter,ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif}*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 50% -15%,#20365b 0,transparent 48%),#090d18;color:#f5f7ff;display:grid;place-items:center;padding:24px}
+main{width:min(100%,680px)}.brand{display:flex;align-items:center;gap:12px;margin-bottom:34px}.logo{width:42px;height:42px;border-radius:14px;background:linear-gradient(135deg,#8b9cff,#65e3ce);display:grid;place-items:center;color:#08101b;font-weight:900;font-size:22px}.brand b{font-size:19px;letter-spacing:.12em}.brand small{display:block;color:#8492aa;font-size:11px;letter-spacing:.16em;margin-top:3px}
+h1{font-size:clamp(34px,7vw,54px);line-height:1.03;letter-spacing:-.055em;margin:0 0 14px}.sub{color:#a7b3c9;line-height:1.65;margin:0 0 28px}
+.panel{border:1px solid #28364c;background:#101827ef;border-radius:24px;padding:24px;box-shadow:0 25px 80px #0008}
+.drop{min-height:230px;border:1.5px dashed #40516d;border-radius:18px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;cursor:pointer;transition:.2s;background:#0b1321}.drop.drag{border-color:#79e3d0;background:#11252c}
+.symbol{width:58px;height:58px;border-radius:18px;background:#1d2b43;display:grid;place-items:center;font-size:27px;margin-bottom:14px}.drop strong{font-size:17px}.drop span{color:#91a0b8;font-size:13px;margin-top:8px}
+.choose{margin-top:17px;background:#e8f4ff;color:#101827;border:0;border-radius:12px;padding:12px 19px;font-weight:750;font-size:14px;cursor:pointer}
+input{display:none}.hint{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;color:#8290a8;font-size:12px;margin:15px 2px 0}
+.status{display:none;margin-top:18px;padding:15px;border-radius:14px;background:#0a1220;border:1px solid #293a51}.status.show{display:block}.bar{height:5px;background:#27354a;border-radius:9px;overflow:hidden;margin-top:10px}.bar i{display:block;height:100%;width:0;background:#73e3cf;transition:width .2s}
+.result{display:none;margin-top:18px;padding:16px;border-radius:14px;background:#0d211f;border:1px solid #28574e}.result.show{display:block}.result label{display:block;font-size:12px;color:#9cbcaf;margin-bottom:9px}
+.linkrow{display:flex;gap:8px}.linkrow input{display:block;min-width:0;flex:1;background:#091512;border:1px solid #34564d;border-radius:10px;padding:12px;color:#b8f6e8;font-size:13px}
+.linkrow button{border:0;border-radius:10px;padding:0 15px;background:#a2f0dd;color:#0b211c;font-weight:800;cursor:pointer}.expire{font-size:12px;color:#a1c7ba;margin-top:10px}.error{color:#ff9caa}.foot{text-align:center;color:#63718a;font-size:12px;margin:20px 0}
+@media(max-width:520px){body{padding:18px}.panel{padding:15px}.drop{min-height:205px}.linkrow{flex-direction:column}.linkrow button{padding:12px}}
+</style></head>
+<body><main>
+<div class="brand"><div class="logo">T</div><div><b>TEMPPIX</b><small>EPHEMERAL IMAGE SHARING</small></div></div>
+<h1>Images that<br>don't stick around.</h1>
+<p class="sub">Upload an image, get a shareable link, and let it disappear automatically after 30 minutes.</p>
+<section class="panel">
+<label class="drop" id="drop" for="file"><div class="symbol">↥</div><strong>Drop your image here</strong><span>or choose a file from your device</span><button class="choose" type="button" id="choose">Choose image</button></label>
+<input id="file" type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif">
+<div class="hint"><span>JPG · PNG · WEBP · GIF · AVIF</span><span>Maximum file size: 20 MB</span></div>
+<div class="status" id="status"><div id="statusText">Uploading…</div><div class="bar"><i id="bar"></i></div></div>
+<div class="result" id="result"><label>Your temporary image link</label><div class="linkrow"><input id="url" readonly><button id="copy">Copy link</button></div><div class="expire">This link expires 30 minutes after upload.</div></div>
+</section><p class="foot">TEMPPIX · Temporary links, automatically cleaned up.</p>
+</main>
+<script>
+const file=document.getElementById('file'),drop=document.getElementById('drop'),choose=document.getElementById('choose'),statusBox=document.getElementById('status'),statusText=document.getElementById('statusText'),bar=document.getElementById('bar'),result=document.getElementById('result'),url=document.getElementById('url');
+choose.addEventListener('click',e=>{e.preventDefault();file.click()});file.addEventListener('change',()=>{if(file.files[0])upload(file.files[0])});
+['dragenter','dragover'].forEach(n=>drop.addEventListener(n,e=>{e.preventDefault();drop.classList.add('drag')}));
+['dragleave','drop'].forEach(n=>drop.addEventListener(n,e=>{e.preventDefault();drop.classList.remove('drag')}));
+drop.addEventListener('drop',e=>{const f=e.dataTransfer.files[0];if(f)upload(f)});
+function upload(f){result.classList.remove('show');statusBox.classList.add('show');bar.style.width='0%';statusText.textContent='Uploading '+f.name+'…';
+if(f.size>20*1024*1024){statusText.textContent='File exceeds the 20 MB limit.';statusText.className='error';return}
+const data=new FormData();data.append('file',f);const xhr=new XMLHttpRequest();xhr.open('POST','/api/upload');
+xhr.upload.onprogress=e=>{if(e.lengthComputable)bar.style.width=Math.round(e.loaded/e.total*100)+'%'};
+xhr.onload=()=>{let d={};try{d=JSON.parse(xhr.responseText)}catch{}if(xhr.status>=200&&xhr.status<300&&d.url){bar.style.width='100%';statusText.textContent='Upload complete';statusText.className='';url.value=d.url;result.classList.add('show')}else{statusText.textContent=d.error||'Upload failed. Please try again.';statusText.className='error'}};
+xhr.onerror=()=>{statusText.textContent='Network error. Please try again.';statusText.className='error'};xhr.send(data)}
+document.getElementById('copy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(url.value);document.getElementById('copy').textContent='Copied!'}catch{url.select();document.execCommand('copy');document.getElementById('copy').textContent='Copied!'}});
+</script></body></html>`;
+
+function json(data, status = 200) {
+  return new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
+}
+
+function matchesMagic(type, bytes) {
+  if (type === "image/jpeg") return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  if (type === "image/png") return bytes.slice(0, 8).join(",") === "137,80,78,71,13,10,26,10";
+  if (type === "image/gif") return String.fromCharCode(...bytes.slice(0, 6)).startsWith("GIF8");
+  if (type === "image/webp") return String.fromCharCode(...bytes.slice(0, 4)) === "RIFF" && String.fromCharCode(...bytes.slice(8, 12)) === "WEBP";
+  if (type === "image/avif") return String.fromCharCode(...bytes.slice(4, 12)).includes("ftypavif");
+  return false;
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (request.method === "GET" && url.pathname === "/") {
+      return new Response(HTML, { headers: {
+        "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
+        "content-security-policy": "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+        "x-content-type-options": "nosniff", "referrer-policy": "no-referrer"
+      }});
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/upload") {
+      const contentLength = Number(request.headers.get("content-length") || 0);
+      if (contentLength > MAX_BYTES + 1024 * 1024) return json({ error: "Maximum upload size is 20 MB." }, 413);
+      let form;
+      try { form = await request.formData(); } catch { return json({ error: "Invalid upload form." }, 400); }
+      const file = form.get("file");
+      if (!(file instanceof File)) return json({ error: "Choose an image first." }, 400);
+      if (file.size < 1 || file.size > MAX_BYTES) return json({ error: "Image must be between 1 byte and 20 MB." }, 413);
+      if (!ALLOWED_TYPES.has(file.type)) return json({ error: "Supported formats: JPG, PNG, WEBP, GIF and AVIF." }, 415);
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (!matchesMagic(file.type, bytes.slice(0, 16))) return json({ error: "The file contents do not match a supported image format." }, 415);
+
+      const id = crypto.randomUUID().replaceAll("-", "");
+      const expiresAt = Date.now() + TTL_MS;
+      await env.IMAGES.put(id, bytes, {
+        httpMetadata: { contentType: file.type, cacheControl: "no-store" },
+        customMetadata: { expiresAt: String(expiresAt) }
+      });
+      return json({ id, url: url.origin + "/i/" + id, expiresAt, expiresInSeconds: 1800 });
+    }
+
+    if (request.method === "GET" && url.pathname.startsWith("/i/")) {
+      const id = url.pathname.slice(3);
+      if (!/^[a-f0-9]{32}$/.test(id)) return new Response("Not found", { status: 404 });
+      const object = await env.IMAGES.get(id);
+      if (!object) return new Response("This image has expired or does not exist.", { status: 404, headers: { "cache-control": "no-store" } });
+      const expiresAt = Number(object.customMetadata?.expiresAt || 0);
+      if (!expiresAt || Date.now() >= expiresAt) {
+        await env.IMAGES.delete(id);
+        return new Response("This image has expired.", { status: 410, headers: { "cache-control": "no-store" } });
+      }
+      const headers = new Headers();
+      object.writeHttpMetadata(headers);
+      headers.set("cache-control", "no-store, max-age=0");
+      headers.set("x-content-type-options", "nosniff");
+      headers.set("content-security-policy", "default-src 'none'; sandbox");
+      headers.set("content-disposition", "inline");
+      headers.set("referrer-policy", "no-referrer");
+      return new Response(object.body, { headers });
+    }
+
+    return new Response("Not found", { status: 404 });
+  },
+
+  async scheduled(controller, env) {
+    let cursor;
+    let deleted = 0;
+    do {
+      const page = await env.IMAGES.list({ limit: 1000, cursor, include: ["customMetadata"] });
+      const expiredKeys = page.objects.filter(object => {
+        const expiry = Number(object.customMetadata?.expiresAt || 0);
+        return !expiry || Date.now() >= expiry;
+      }).map(object => object.key);
+      if (expiredKeys.length) {
+        await env.IMAGES.delete(expiredKeys);
+        deleted += expiredKeys.length;
+      }
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+    console.log("TEMPPIX cleanup deleted", deleted, "expired objects");
+  }
+};
