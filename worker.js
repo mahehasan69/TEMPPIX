@@ -45,10 +45,55 @@ function upload(f){result.classList.remove('show');statusBox.classList.add('show
 if(f.size>20*1024*1024){statusText.textContent='File exceeds the 20 MB limit.';statusText.className='error';return}
 const data=new FormData();data.append('file',f);const xhr=new XMLHttpRequest();xhr.open('POST','/api/upload');
 xhr.upload.onprogress=e=>{if(e.lengthComputable)bar.style.width=Math.round(e.loaded/e.total*100)+'%'};
-xhr.onload=()=>{let d={};try{d=JSON.parse(xhr.responseText)}catch{}if(xhr.status>=200&&xhr.status<300&&d.url){bar.style.width='100%';statusText.textContent='Upload complete';statusText.className='';url.value=d.url;download.href=d.downloadUrl||('/download/'+d.id);result.classList.add('show')}else{statusText.textContent=d.error||'Upload failed. Please try again.';statusText.className='error'}};
+xhr.onload=()=>{let d={};try{d=JSON.parse(xhr.responseText)}catch{}if(xhr.status>=200&&xhr.status<300&&d.url){bar.style.width='100%';statusText.textContent='Upload complete';statusText.className='';url.value=d.pageUrl||d.url;download.href=d.downloadUrl||('/download/'+d.id);result.classList.add('show')}else{statusText.textContent=d.error||'Upload failed. Please try again.';statusText.className='error'}};
 xhr.onerror=()=>{statusText.textContent='Network error. Please try again.';statusText.className='error'};xhr.send(data)}
 document.getElementById('copy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(url.value);document.getElementById('copy').textContent='Copied!'}catch{url.select();document.execCommand('copy');document.getElementById('copy').textContent='Copied!'}});
 </script></body></html>`;
+
+function bytesToBase64(bytes) {
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, Math.min(offset + 0x8000, bytes.length)));
+  }
+  return btoa(binary);
+}
+
+function makeImagePage({ id, mime, base64, imageUrl, expiresAt }) {
+  const dataUrl = "data:" + mime + ";base64," + base64;
+  const expiry = new Date(expiresAt).toISOString();
+  const safeMime = mime.replace(/[^a-z0-9/+.-]/gi, "");
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="description" content="Temporary image hosted by TEMPPIX.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="TEMPPIX image ${id}">
+<meta property="og:description" content="Temporary image. Expires at ${expiry}.">
+<meta property="og:image" content="${imageUrl}">
+<meta name="twitter:card" content="summary_large_image">
+<title>TEMPPIX image ${id}</title>
+<style>
+*{box-sizing:border-box}body{margin:0;padding:24px;min-height:100vh;background:#090d18;color:#eef3ff;font:16px system-ui,sans-serif;display:grid;place-items:center}
+main{width:min(100%,1000px)}header{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:20px;color:#aebbd0}
+h1{font-size:18px;margin:0;color:#fff;letter-spacing:.08em}small{font-size:12px}
+figure{margin:0;padding:12px;background:#111a2a;border:1px solid #29384f;border-radius:18px;text-align:center}
+img{display:block;max-width:100%;height:auto;max-height:78vh;object-fit:contain;margin:auto;border-radius:8px}
+footer{display:flex;flex-wrap:wrap;gap:14px;justify-content:space-between;align-items:center;margin-top:14px;color:#aebbd0;font-size:13px}
+a{color:#9be8d8}code{overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<main>
+<header><h1>TEMPPIX</h1><small>Temporary image · ${safeMime}</small></header>
+<figure><img src="${dataUrl}" alt="Image uploaded to TEMPPIX" /></figure>
+<footer><span>Image ID: <code>${id}</code></span><span>Expires: <time datetime="${expiry}">${expiry}</time></span><a href="${imageUrl}">Open original image</a></footer>
+</main>
+</body>
+</html>`;
+}
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
@@ -92,7 +137,35 @@ export default {
         httpMetadata: { contentType: file.type, cacheControl: "no-store" },
         customMetadata: { expiresAt: String(expiresAt) }
       });
-      return json({ id, url: url.origin + "/i/" + id, expiresAt, expiresInSeconds: 1800 });
+      return json({ id, url: url.origin + "/i/" + id, pageUrl: url.origin + "/page/" + id, expiresAt, expiresInSeconds: 1800 });
+    }
+
+    // Hosted HTML page: embeds the original image as a Base64 data URL,
+    // while retaining a link to the untouched original R2 object.
+    if (request.method === "GET" && url.pathname.startsWith("/page/")) {
+      const id = url.pathname.slice("/page/".length);
+      if (!/^[a-f0-9]{32}$/.test(id)) return new Response("Not found", { status: 404 });
+      const object = await env.IMAGES.get(id);
+      if (!object) return new Response("This image has expired or does not exist.", { status: 404 });
+      const expiresAt = Number(object.customMetadata?.expiresAt || 0);
+      if (!expiresAt || Date.now() >= expiresAt) {
+        await env.IMAGES.delete(id);
+        return new Response("This image has expired.", { status: 410 });
+      }
+      const mime = object.httpMetadata?.contentType || "application/octet-stream";
+      if (!mime.startsWith("image/")) return new Response("Invalid image object.", { status: 415 });
+      if (object.size > MAX_BYTES) return new Response("Image is too large to render as a self-contained HTML page.", { status: 413 });
+      const bytes = new Uint8Array(await object.arrayBuffer());
+      const base64 = bytesToBase64(bytes);
+      const imageUrl = url.origin + "/i/" + id;
+      const html = makeImagePage({ id, mime, base64, imageUrl, expiresAt });
+      return new Response(html, { headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store, max-age=0",
+        "content-security-policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer"
+      }});
     }
 
     // Download endpoint: sends the untouched original image as a browser attachment.
