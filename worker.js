@@ -95,24 +95,42 @@ export default {
       return json({ id, url: url.origin + "/i/" + id, expiresAt, expiresInSeconds: 1800 });
     }
 
-    if (request.method === "GET" && url.pathname.startsWith("/i/")) {
-      const id = url.pathname.slice(3);
-      if (!/^[a-f0-9]{32}$/.test(id)) return new Response("Not found", { status: 404 });
+    // Direct image delivery: /i/{id} and /raw/{id} both return the original image bytes.
+    // CORS and HEAD support improve compatibility with external previewers and fetch clients.
+    const imagePrefix = url.pathname.startsWith("/i/") ? "/i/" : url.pathname.startsWith("/raw/") ? "/raw/" : null;
+    if (imagePrefix && (request.method === "GET" || request.method === "HEAD" || request.method === "OPTIONS")) {
+      const corsHeaders = {
+        "access-control-allow-origin": "*",
+        "access-control-allow-methods": "GET, HEAD, OPTIONS",
+        "access-control-allow-headers": "Range, If-None-Match",
+        "access-control-expose-headers": "Content-Type, Content-Length, ETag, Cache-Control",
+        "cross-origin-resource-policy": "cross-origin",
+        "cache-control": "no-store, max-age=0",
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer"
+      };
+      if (request.method === "OPTIONS") {
+        return new Response(null, { status: 204, headers: { ...corsHeaders, "access-control-max-age": "86400" } });
+      }
+
+      const id = url.pathname.slice(imagePrefix.length);
+      if (!/^[a-f0-9]{32}$/.test(id)) return new Response("Not found", { status: 404, headers: corsHeaders });
       const object = await env.IMAGES.get(id);
-      if (!object) return new Response("This image has expired or does not exist.", { status: 404, headers: { "cache-control": "no-store" } });
+      if (!object) return new Response("This image has expired or does not exist.", { status: 404, headers: corsHeaders });
       const expiresAt = Number(object.customMetadata?.expiresAt || 0);
       if (!expiresAt || Date.now() >= expiresAt) {
         await env.IMAGES.delete(id);
-        return new Response("This image has expired.", { status: 410, headers: { "cache-control": "no-store" } });
+        return new Response("This image has expired.", { status: 410, headers: corsHeaders });
       }
-      const headers = new Headers();
+
+      const headers = new Headers(corsHeaders);
       object.writeHttpMetadata(headers);
       headers.set("cache-control", "no-store, max-age=0");
-      headers.set("x-content-type-options", "nosniff");
-      headers.set("content-security-policy", "default-src 'none'; sandbox");
       headers.set("content-disposition", "inline");
-      headers.set("referrer-policy", "no-referrer");
-      return new Response(object.body, { headers });
+      headers.set("cross-origin-resource-policy", "cross-origin");
+      if (object.httpEtag) headers.set("etag", object.httpEtag);
+      if (object.size !== undefined) headers.set("content-length", String(object.size));
+      return new Response(request.method === "HEAD" ? null : object.body, { status: 200, headers });
     }
 
     return new Response("Not found", { status: 404 });
