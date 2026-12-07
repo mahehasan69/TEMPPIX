@@ -96,6 +96,7 @@ export default {
     }
 
     // Vision bridge: returns a cached, text-readable description and OCR for an uploaded image.
+    // Uses the Workers AI binding configured in wrangler.toml.
     // This is a fallback for clients that cannot directly ingest image bytes from a URL.
     if (request.method === "GET" && url.pathname.startsWith("/describe/")) {
       const id = url.pathname.slice("/describe/".length);
