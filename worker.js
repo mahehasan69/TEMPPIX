@@ -32,21 +32,30 @@ input{display:none}.hint{display:flex;justify-content:space-between;gap:12px;fle
 <input id="file" type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif">
 <div class="hint"><span>JPG · PNG · WEBP · GIF · AVIF</span><span>Maximum file size: 20 MB</span></div>
 <div class="status" id="status"><div id="statusText">Uploading…</div><div class="bar"><i id="bar"></i></div></div>
-<div class="result" id="result"><label>Your temporary image link</label><div class="linkrow"><input id="url" readonly><button id="copy">Copy link</button></div><a class="download" id="download" href="#" download>↓ Download original image</a><div class="expire">Download the original file, then attach it directly in ChatGPT. The temporary link expires 30 minutes after upload.</div></div>
+<div class="result" id="result"><label>Your temporary HTML image page</label><div class="linkrow"><input id="url" readonly><button id="copy">Copy link</button></div><a class="download" id="openPage" href="#" target="_blank" rel="noopener">↗ Open HTML image page</a><a class="download" id="download" href="#" download>↓ Download original image</a><div class="expire">The HTML page embeds your original image. The page and original image expire after 30 minutes.</div></div>
 </section><p class="foot">TEMPPIX · Temporary links, automatically cleaned up.</p>
 </main>
 <script>
-const file=document.getElementById('file'),drop=document.getElementById('drop'),choose=document.getElementById('choose'),statusBox=document.getElementById('status'),statusText=document.getElementById('statusText'),bar=document.getElementById('bar'),result=document.getElementById('result'),url=document.getElementById('url'),download=document.getElementById('download');
-choose.addEventListener('click',e=>{e.preventDefault();file.click()});file.addEventListener('change',()=>{if(file.files[0])upload(file.files[0])});
-['dragenter','dragover'].forEach(n=>drop.addEventListener(n,e=>{e.preventDefault();drop.classList.add('drag')}));
-['dragleave','drop'].forEach(n=>drop.addEventListener(n,e=>{e.preventDefault();drop.classList.remove('drag')}));
-drop.addEventListener('drop',e=>{const f=e.dataTransfer.files[0];if(f)upload(f)});
-function upload(f){result.classList.remove('show');statusBox.classList.add('show');bar.style.width='0%';statusText.textContent='Uploading '+f.name+'…';
-if(f.size>20*1024*1024){statusText.textContent='File exceeds the 20 MB limit.';statusText.className='error';return}
-const data=new FormData();data.append('file',f);const xhr=new XMLHttpRequest();xhr.open('POST','/api/upload');
+const file=document.getElementById('file'),drop=document.getElementById('drop'),choose=document.getElementById('choose'),statusBox=document.getElementById('status'),statusText=document.getElementById('statusText'),bar=document.getElementById('bar'),result=document.getElementById('result'),url=document.getElementById('url'),download=document.getElementById('download'),openPage=document.getElementById('openPage');
+choose.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();file.click()});
+file.addEventListener('change',()=>{if(file.files&&file.files[0])upload(file.files[0])});
+['dragenter','dragover'].forEach(n=>drop.addEventListener(n,e=>{e.preventDefault();e.stopPropagation();drop.classList.add('drag')}));
+['dragleave','drop'].forEach(n=>drop.addEventListener(n,e=>{e.preventDefault();e.stopPropagation();drop.classList.remove('drag')}));
+drop.addEventListener('drop',e=>{const f=e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files[0];if(f)upload(f);else showError('No file was detected. Try Choose image.')});
+window.addEventListener('dragover',e=>e.preventDefault());
+window.addEventListener('drop',e=>e.preventDefault());
+function showError(message){statusBox.classList.add('show');statusText.textContent=message;statusText.className='error';bar.style.width='0%'}
+function upload(original){result.classList.remove('show');statusBox.classList.add('show');bar.style.width='0%';statusText.className='';statusText.textContent='Preparing '+original.name+'…';
+if(original.size<1||original.size>20*1024*1024){showError('Image must be smaller than 20 MB.');return}
+const ext=(original.name.split('.').pop()||'').toLowerCase(),types={jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',webp:'image/webp',gif:'image/gif',avif:'image/avif'};
+const mime=original.type||types[ext]||'';
+if(!mime.startsWith('image/')){showError('Unsupported file. Choose JPG, PNG, WEBP, GIF or AVIF.');return}
+const f=original.type?original:new File([original],original.name,{type:mime});
+const data=new FormData();data.append('file',f,f.name);const xhr=new XMLHttpRequest();xhr.open('POST','/api/upload');
 xhr.upload.onprogress=e=>{if(e.lengthComputable)bar.style.width=Math.round(e.loaded/e.total*100)+'%'};
-xhr.onload=()=>{let d={};try{d=JSON.parse(xhr.responseText)}catch{}if(xhr.status>=200&&xhr.status<300&&d.url){bar.style.width='100%';statusText.textContent='Upload complete';statusText.className='';url.value=d.pageUrl||d.url;download.href=d.downloadUrl||('/download/'+d.id);result.classList.add('show')}else{statusText.textContent=d.error||'Upload failed. Please try again.';statusText.className='error'}};
-xhr.onerror=()=>{statusText.textContent='Network error. Please try again.';statusText.className='error'};xhr.send(data)}
+xhr.onload=()=>{let d={};try{d=JSON.parse(xhr.responseText)}catch{}if(xhr.status>=200&&xhr.status<300&&d.id){const page=d.pageUrl||('/page/'+d.id);bar.style.width='100%';statusText.textContent='Image uploaded — HTML page ready';statusText.className='';url.value=page.startsWith('http')?page:(location.origin+page);openPage.href=url.value;download.href='/download/'+d.id;result.classList.add('show')}else{showError(d.error||('Upload failed (HTTP '+xhr.status+'). Please try again.'))}};
+xhr.onerror=()=>showError('Network error. Check your connection and try again.');
+xhr.send(data)}
 document.getElementById('copy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(url.value);document.getElementById('copy').textContent='Copied!'}catch{url.select();document.execCommand('copy');document.getElementById('copy').textContent='Copied!'}});
 </script></body></html>`;
 
