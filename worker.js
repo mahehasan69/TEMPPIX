@@ -143,9 +143,30 @@ export default {
             ]
           }],
           max_completion_tokens: 700,
-          temperature: 0.1
+          temperature: 0.1,
+          chat_template_kwargs: { enable_thinking: false }
         });
-        const description = vision?.response ?? vision?.choices?.[0]?.message?.content ?? vision?.description ?? vision;
+        // Prefer the documented chat-completion output. An empty legacy response field
+        // must not mask the generated text in choices[0].message.content.
+        const choiceContent = vision?.choices?.[0]?.message?.content;
+        const description = typeof choiceContent === "string"
+          ? choiceContent
+          : Array.isArray(choiceContent)
+            ? choiceContent.filter(part => part?.type === "text").map(part => part.text || "").join("\\n").trim()
+            : (typeof vision?.response === "string" && vision.response.trim())
+              ? vision.response.trim()
+              : (typeof vision?.description === "string" && vision.description.trim())
+                ? vision.description.trim()
+                : "";
+        if (!description) {
+          console.error("TEMPPIX vision returned no text", JSON.stringify({
+            keys: vision && typeof vision === "object" ? Object.keys(vision) : [],
+            choiceKeys: vision?.choices?.[0]?.message ? Object.keys(vision.choices[0].message) : [],
+            finishReason: vision?.choices?.[0]?.finish_reason || null,
+            usage: vision?.usage || null
+          }));
+          return json({ error: "Workers AI returned no readable text. Please retry; if it repeats, check the Worker logs for the model response diagnostic." }, 502);
+        }
         const payload = {
           id,
           model: "@cf/google/gemma-4-26b-a4b-it",
