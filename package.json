@@ -1,0 +1,14 @@
+{
+  "name": "temppix",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Temporary image hosting with Cloudflare Workers and R2",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "tail": "wrangler tail"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
