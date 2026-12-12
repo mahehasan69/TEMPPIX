@@ -38,6 +38,17 @@ The Worker needs an R2 bucket binding named `IMAGES`; it is configured in `wrang
 
 Open the local address printed by Wrangler. Upload a small test image, copy its URL, and open it in a new tab.
 
+## External image readers (including AI tools)
+
+After upload, share the **Direct image URL** returned by the upload API:
+
+- `/i/{id}` (also available as `/raw/{id}`) returns the original image bytes with the original image MIME type.
+- The direct endpoint supports GET, HEAD, OPTIONS, CORS, and inline content disposition.
+- `/page/{id}` is a human-friendly HTML preview page. It is not the preferred URL for image-reading tools.
+- `/json/{id}` runs the configured Workers AI vision model and returns a cached JSON description plus readable text. This is a text fallback when a remote reader cannot inspect image bytes directly.
+
+For a remote assistant, first provide the direct `/i/{id}` URL. If it cannot inspect the pixels, also provide the `/json/{id}` URL. The JSON description is AI-generated and may be inaccurate; verify important details against the original image.
+
 ## Expiration behavior
 
 An uploaded object stores its absolute expiration timestamp in R2 custom metadata. The image endpoint checks this timestamp on every request. At or after 30 minutes, the endpoint refuses access and attempts to delete the object immediately. The scheduled cleanup runs every five minutes and deletes expired objects even if nobody requests their URLs.
